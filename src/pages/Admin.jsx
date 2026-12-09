@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 const CATEGORIES = [
@@ -26,7 +26,18 @@ const QUICK_IMAGES = [
   {
     label: "Oltin Soat",
     url: "https://images.unsplash.com/photo-1523170335258-f5ed11844a49?auto=format&fit=crop&w=800&q=80"
+  },
+  {
+    label: "Bilaguzuk",
+    url: "https://images.unsplash.com/photo-1611591437281-460bfbe1220a?auto=format&fit=crop&w=800&q=80"
   }
+];
+
+const ORDER_STATUSES = [
+  { id: "new", label: "Yangi", color: "#fbbf24", bg: "rgba(251, 191, 36, 0.14)" },
+  { id: "processing", label: "Tayyorlanmoqda", color: "#38bdf8", bg: "rgba(56, 189, 248, 0.14)" },
+  { id: "delivered", label: "Yetkazildi", color: "#4ade80", bg: "rgba(74, 222, 128, 0.14)" },
+  { id: "cancelled", label: "Bekor qilindi", color: "#f87171", bg: "rgba(248, 113, 113, 0.14)" }
 ];
 
 const EMPTY_FORM = {
@@ -42,18 +53,71 @@ export default function Admin({
   onAdd,
   onUpdate,
   onDelete,
-  onLogout
+  onLogout,
+  orders: propOrders,
+  onUpdateOrderStatus,
+  onDeleteOrder
 }) {
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [editingId, setEditingId] = useState(null);
+  // Navigation & UI states
+  const [activeTab, setActiveTab] = useState("dashboard"); // dashboard | products | orders | analytics
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [viewMode, setViewMode] = useState("table"); // table | grid
+
+  // Filter & Sort
   const [searchTerm, setSearchTerm] = useState("");
   const [filterCat, setFilterCat] = useState("Barchasi");
+  const [sortBy, setSortBy] = useState("newest");
+
+  // Slide-over Product Editor Drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [formError, setFormError] = useState("");
+  const fileInputRef = useRef(null);
+
+  // Modals & Toasts
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [toast, setToast] = useState(null);
-  const [formError, setFormError] = useState("");
 
-  const formSectionRef = useRef(null);
-  const fileInputRef = useRef(null);
+  // Local Orders Fallback (App.jsx yangilanmaguncha ham mustaqil ishlayveradi)
+  const [localOrders, setLocalOrders] = useState(() => {
+    try {
+      const saved = localStorage.getItem("aurelia_jewelry_orders");
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    if (!propOrders) {
+      localStorage.setItem("aurelia_jewelry_orders", JSON.stringify(localOrders));
+    }
+  }, [localOrders, propOrders]);
+
+  const orders = propOrders || localOrders;
+
+  const handleOrderStatus = (orderNumber, newStatus) => {
+    if (onUpdateOrderStatus) {
+      onUpdateOrderStatus(orderNumber, newStatus);
+    } else {
+      setLocalOrders((prev) =>
+        prev.map((o) =>
+          o.orderNumber === orderNumber ? { ...o, status: newStatus } : o
+        )
+      );
+    }
+    showToast(`#${orderNumber} buyurtma holati yangilandi`, "info");
+  };
+
+  const handleRemoveOrder = (orderNumber) => {
+    if (onDeleteOrder) {
+      onDeleteOrder(orderNumber);
+    } else {
+      setLocalOrders((prev) => prev.filter((o) => o.orderNumber !== orderNumber));
+    }
+    showToast(`#${orderNumber} buyurtma o‘chirildi`, "danger");
+  };
 
   const showToast = (message, type = "success") => {
     setToast({ message, type, key: Date.now() });
@@ -62,113 +126,98 @@ export default function Admin({
     }, 3200);
   };
 
-  // STATISTIKA HISOBLASH
-  const stats = useMemo(() => {
-    const count = products.length;
-    const totalValue = products.reduce(
-      (sum, item) => sum + (Number(item.price) || 0),
-      0
-    );
-    const avgPrice = count > 0 ? Math.round(totalValue / count) : 0;
-    const maxPrice =
-      count > 0 ? Math.max(...products.map((p) => Number(p.price) || 0)) : 0;
-    return { count, totalValue, avgPrice, maxPrice };
-  }, [products]);
+  useEffect(() => {
+    const onEsc = (e) => {
+      if (e.key === "Escape") {
+        setDrawerOpen(false);
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, []);
 
-  // FILTRLANGAN RO'YXAT
-  const filteredList = useMemo(() => {
-    return products.filter((item) => {
-      const catMatch =
-        filterCat === "Barchasi" || item.category === filterCat;
+  // ANALYTICS & METRICS
+  const analytics = useMemo(() => {
+    const count = products.length;
+    const catalogValue = products.reduce((s, p) => s + (Number(p.price) || 0), 0);
+    const avgPrice = count > 0 ? Math.round(catalogValue / count) : 0;
+    const maxProduct =
+      count > 0
+        ? products.reduce((a, b) => (Number(a.price) > Number(b.price) ? a : b))
+        : null;
+
+    const orderCount = orders.length;
+    const newOrdersCount = orders.filter((o) => (o.status || "new") === "new").length;
+    const revenue = orders
+      .filter((o) => o.status !== "cancelled")
+      .reduce((s, o) => s + (Number(o.total) || 0), 0);
+
+    // Category breakdown
+    const catMap = {};
+    CATEGORIES.forEach((c) => {
+      catMap[c] = { name: c, count: 0, value: 0 };
+    });
+    products.forEach((p) => {
+      const cat = p.category || "Boshqa";
+      if (!catMap[cat]) catMap[cat] = { name: cat, count: 0, value: 0 };
+      catMap[cat].count += 1;
+      catMap[cat].value += Number(p.price) || 0;
+    });
+
+    const categoriesBreakdown = Object.values(catMap).sort(
+      (a, b) => b.value - a.value
+    );
+    const maxCatValue = Math.max(
+      ...categoriesBreakdown.map((c) => c.value),
+      1
+    );
+
+    return {
+      count,
+      catalogValue,
+      avgPrice,
+      maxProduct,
+      orderCount,
+      newOrdersCount,
+      revenue,
+      categoriesBreakdown,
+      maxCatValue
+    };
+  }, [products, orders]);
+
+  // FILTERED PRODUCTS
+  const filteredProducts = useMemo(() => {
+    let list = products.filter((item) => {
+      const catOk = filterCat === "Barchasi" || item.category === filterCat;
       const q = searchTerm.trim().toLowerCase();
-      const textMatch =
+      const textOk =
         !q ||
         item.name.toLowerCase().includes(q) ||
-        (item.description && item.description.toLowerCase().includes(q));
-      return catMatch && textMatch;
+        (item.description && item.description.toLowerCase().includes(q)) ||
+        (item.category && item.category.toLowerCase().includes(q));
+      return catOk && textOk;
     });
-  }, [products, searchTerm, filterCat]);
 
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setForm((prev) => ({ ...prev, [name]: value }));
-    if (formError) setFormError("");
-  };
-
-  // KOMPYUTERDAN RASM YUKLASH (Base64 -> localStorage)
-  const handleFileUpload = (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      setFormError("Iltimos, faqat rasm faylini tanlang (JPG, PNG, WEBP).");
-      return;
+    if (sortBy === "price-desc") {
+      list = [...list].sort((a, b) => Number(b.price) - Number(a.price));
+    } else if (sortBy === "price-asc") {
+      list = [...list].sort((a, b) => Number(a.price) - Number(b.price));
+    } else if (sortBy === "name-asc") {
+      list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     }
+    return list;
+  }, [products, searchTerm, filterCat, sortBy]);
 
-    if (file.size > 1.5 * 1024 * 1024) {
-      setFormError(
-        "Rasm hajmi 1.5 MB dan oshmasligi kerak (localStorage cheklovi)."
-      );
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setForm((prev) => ({ ...prev, image: reader.result }));
-      setFormError("");
-      showToast("Rasm muvaffaqiyatli yuklandi!", "info");
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-
-    if (!form.name.trim()) {
-      setFormError("Mahsulot nomini kiriting.");
-      return;
-    }
-    if (!form.price || Number(form.price) <= 0) {
-      setFormError("Mahsulot narxini to'g'ri kiriting.");
-      return;
-    }
-    if (!form.image.trim()) {
-      setFormError("Mahsulot rasmi havolasini kiriting yoki fayl yuklang.");
-      return;
-    }
-    if (!form.description.trim()) {
-      setFormError("Mahsulot haqida qisqacha izoh yozing.");
-      return;
-    }
-
-    if (editingId !== null) {
-      onUpdate({
-        id: editingId,
-        name: form.name.trim(),
-        price: Number(form.price),
-        category: form.category,
-        image: form.image.trim(),
-        description: form.description.trim()
-      });
-      showToast("Mahsulot ma'lumotlari yangilandi!", "success");
-      setEditingId(null);
-    } else {
-      onAdd({
-        name: form.name.trim(),
-        price: Number(form.price),
-        category: form.category,
-        image: form.image.trim(),
-        description: form.description.trim()
-      });
-      showToast("Yangi taqinchoq katalogga qo'shildi!", "success");
-    }
-
+  // EDITOR HANDLERS
+  const openCreateDrawer = () => {
+    setEditingId(null);
     setForm(EMPTY_FORM);
     setFormError("");
-    if (fileInputRef.current) fileInputRef.current.value = "";
+    setDrawerOpen(true);
   };
 
-  const handleEditStart = (item) => {
+  const openEditDrawer = (item) => {
     setEditingId(item.id);
     setForm({
       name: item.name || "",
@@ -178,212 +227,513 @@ export default function Admin({
       description: item.description || ""
     });
     setFormError("");
-    if (formSectionRef.current) {
-      formSectionRef.current.scrollIntoView({
-        behavior: "smooth",
-        block: "start"
-      });
-    }
-    showToast(`"${item.name}" tahrirlanmoqda`, "info");
+    setDrawerOpen(true);
   };
 
-  const handleCancelEdit = () => {
+  const handleDuplicate = (item) => {
+    onAdd({
+      name: `${item.name} (Nusxa)`,
+      price: Number(item.price),
+      category: item.category || "Uzuklar",
+      image: item.image,
+      description: item.description
+    });
+    showToast(`"${item.name}" nusxalandi`, "success");
+  };
+
+  const handleInputChange = (e) => {
+    const { name, value } = e.target;
+    setForm((prev) => ({ ...prev, [name]: value }));
+    if (formError) setFormError("");
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setFormError("Faqat rasm faylini tanlang (JPG, PNG, WEBP).");
+      return;
+    }
+    if (file.size > 1.5 * 1024 * 1024) {
+      setFormError("Rasm hajmi 1.5 MB dan oshmasligi kerak.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setForm((prev) => ({ ...prev, image: reader.result }));
+      setFormError("");
+      showToast("Rasm muvaffaqiyatli yuklandi", "info");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleFormSubmit = (e) => {
+    e.preventDefault();
+    if (!form.name.trim()) return setFormError("Mahsulot nomini kiriting.");
+    if (!form.price || Number(form.price) <= 0)
+      return setFormError("Narxni 0 dan katta son bilan kiriting.");
+    if (!form.image.trim())
+      return setFormError("Rasm havolasini kiriting yoki fayl yuklang.");
+    if (!form.description.trim())
+      return setFormError("Mahsulot haqida izoh yozing.");
+
+    const payload = {
+      name: form.name.trim(),
+      price: Number(form.price),
+      category: form.category,
+      image: form.image.trim(),
+      description: form.description.trim()
+    };
+
+    if (editingId !== null) {
+      onUpdate({ ...payload, id: editingId });
+      showToast("Mahsulot muvaffaqiyatli yangilandi!", "success");
+    } else {
+      onAdd(payload);
+      showToast("Yangi mahsulot katalogga qo‘shildi!", "success");
+    }
+
+    setDrawerOpen(false);
     setEditingId(null);
     setForm(EMPTY_FORM);
-    setFormError("");
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const confirmDelete = () => {
     if (!deleteTarget) return;
     onDelete(deleteTarget.id);
-    if (editingId === deleteTarget.id) {
-      handleCancelEdit();
-    }
-    showToast(`"${deleteTarget.name}" o'chirildi`, "danger");
+    showToast(`"${deleteTarget.name}" katalogdan o‘chirildi`, "danger");
     setDeleteTarget(null);
   };
 
-  const previewImage =
+  // EXPORT JSON BACKUP
+  const handleExportJSON = () => {
+    const dataStr = JSON.stringify(
+      {
+        brand: "AURELIA JEWELRY",
+        exportedAt: new Date().toISOString(),
+        products,
+        orders
+      },
+      null,
+      2
+    );
+    const blob = new Blob([dataStr], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `aurelia-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Zaxira fayli (.json) yuklab olindi!", "success");
+  };
+
+  const previewImg =
     form.image.trim() ||
     "https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=800&q=80";
+
+  const navTabs = [
+    { id: "dashboard", icon: "◈", label: "Dashboard" },
+    { id: "products", icon: "✦", label: "Mahsulotlar", badge: analytics.count },
+    {
+      id: "orders",
+      icon: "❖",
+      label: "Buyurtmalar",
+      badge: analytics.newOrdersCount > 0 ? analytics.newOrdersCount : null,
+      alert: analytics.newOrdersCount > 0
+    },
+    { id: "analytics", icon: "◎", label: "Tahlil & Zaxira" }
+  ];
+
+  // Storage usage estimation (approx 5MB localStorage limit)
+  const storageKB = useMemo(() => {
+    try {
+      const pSize = (localStorage.getItem("aurelia_jewelry_products") || "").length;
+      const oSize = (localStorage.getItem("aurelia_jewelry_orders") || "").length;
+      return Math.max(1, Math.round((pSize + oSize) / 1024));
+    } catch {
+      return 1;
+    }
+  }, [products, orders]);
 
   return (
     <>
       <style>{`
-        @keyframes toastSlideIn {
-          from {
-            opacity: 0;
-            transform: translateX(40px) scale(0.95);
-          }
-          to {
-            opacity: 1;
-            transform: translateX(0) scale(1);
-          }
+        @keyframes proPanelFade {
+          from { opacity: 0; transform: translateY(14px); }
+          to { opacity: 1; transform: translateY(0); }
         }
 
-        @keyframes pulseGlow {
-          0%, 100% { box-shadow: 0 0 0 0 rgba(212, 175, 55, 0.25); }
-          50% { box-shadow: 0 0 26px 2px rgba(212, 175, 55, 0.2); }
+        @keyframes proDrawerSlide {
+          from { transform: translateX(100%); }
+          to { transform: translateX(0); }
         }
 
-        .admin-page {
-          max-width: 1320px;
-          margin: 0 auto;
-          padding: 36px 28px 60px;
+        @keyframes proToastIn {
+          from { opacity: 0; transform: translateY(20px) scale(0.95); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
         }
 
-        /* TOP HEADER BAR */
-        .admin-topbar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 20px;
-          flex-wrap: wrap;
-          padding: 28px 32px;
-          border-radius: 26px;
+        @keyframes barGrow {
+          from { width: 0%; }
+        }
+
+        .pro-admin-shell {
+          display: grid;
+          grid-template-columns: 272px 1fr;
+          min-height: calc(100vh - 80px);
           background:
-            radial-gradient(circle at top right, rgba(212, 175, 55, 0.16), transparent 55%),
-            linear-gradient(155deg, #16161e 0%, #0d0d12 100%);
-          border: 1px solid rgba(212, 175, 55, 0.3);
-          margin-bottom: 28px;
-          box-shadow: 0 22px 50px rgba(0, 0, 0, 0.55);
-          animation: fadeUp 0.6s ease forwards;
+            radial-gradient(circle at 12% 10%, rgba(212, 175, 55, 0.07), transparent 40%),
+            radial-gradient(circle at 90% 80%, rgba(212, 175, 55, 0.05), transparent 40%),
+            #07070a;
+          border-top: 1px solid rgba(212, 175, 55, 0.14);
         }
 
-        .admin-identity {
+        /* LEFT EXECUTIVE SIDEBAR */
+        .pro-sidebar {
+          position: sticky;
+          top: 80px;
+          height: calc(100vh - 80px);
+          padding: 26px 18px;
+          background: linear-gradient(180deg, #0f0f15 0%, #09090d 100%);
+          border-right: 1px solid rgba(212, 175, 55, 0.16);
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          z-index: 40;
+        }
+
+        .sidebar-profile {
           display: flex;
           align-items: center;
-          gap: 18px;
+          gap: 13px;
+          padding: 14px;
+          border-radius: 18px;
+          background: linear-gradient(145deg, rgba(212, 175, 55, 0.12), rgba(255, 255, 255, 0.02));
+          border: 1px solid rgba(212, 175, 55, 0.25);
+          margin-bottom: 26px;
         }
 
-        .admin-avatar {
-          width: 56px;
-          height: 56px;
-          border-radius: 18px;
+        .profile-ring {
+          width: 44px;
+          height: 44px;
+          border-radius: 14px;
           background: linear-gradient(135deg, #d4af37, #f5e6b3);
           color: #09090b;
           font-family: 'Cormorant Garamond', serif;
-          font-size: 26px;
+          font-size: 22px;
           font-weight: 700;
           display: flex;
           align-items: center;
           justify-content: center;
-          box-shadow: 0 10px 24px rgba(212, 175, 55, 0.32);
           flex-shrink: 0;
+          box-shadow: 0 6px 18px rgba(212, 175, 55, 0.3);
         }
 
-        .admin-role-tag {
+        .profile-meta strong {
+          display: block;
+          font-size: 14.5px;
+          color: var(--text-main);
+        }
+
+        .profile-meta span {
           display: inline-flex;
           align-items: center;
           gap: 6px;
+          font-size: 11px;
+          color: var(--gold-light);
+          letter-spacing: 0.6px;
+        }
+
+        .status-dot-green {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: #4ade80;
+          box-shadow: 0 0 8px #4ade80;
+        }
+
+        .sidebar-section-label {
+          font-size: 10.5px;
+          font-weight: 700;
+          letter-spacing: 2px;
+          text-transform: uppercase;
+          color: #64748b;
+          padding: 0 12px 10px;
+        }
+
+        .sidebar-nav {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+
+        .side-btn {
+          position: relative;
+          width: 100%;
+          padding: 13px 14px;
+          border-radius: 14px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: var(--text-muted);
+          font-family: inherit;
+          font-size: 13.5px;
+          font-weight: 600;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          cursor: pointer;
+          transition: all 0.25s ease;
+        }
+
+        .side-btn-left {
+          display: flex;
+          align-items: center;
+          gap: 11px;
+        }
+
+        .side-icon {
+          font-size: 15px;
+          color: var(--gold-primary);
+          opacity: 0.7;
+          transition: opacity 0.25s ease;
+        }
+
+        .side-btn:hover {
+          background: rgba(255, 255, 255, 0.04);
+          color: var(--text-main);
+        }
+
+        .side-btn.active {
+          background: linear-gradient(90deg, rgba(212, 175, 55, 0.18), rgba(212, 175, 55, 0.03));
+          border-color: rgba(212, 175, 55, 0.35);
+          color: var(--gold-light);
+          box-shadow: inset 3px 0 0 var(--gold-primary);
+        }
+
+        .side-btn.active .side-icon {
+          opacity: 1;
+        }
+
+        .side-badge {
+          padding: 2px 9px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 700;
+          background: rgba(255, 255, 255, 0.08);
+          color: var(--text-main);
+        }
+
+        .side-badge.alert {
+          background: rgba(251, 191, 36, 0.2);
+          color: #fcd34d;
+          border: 1px solid rgba(251, 191, 36, 0.45);
+        }
+
+        .sidebar-footer {
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          padding-top: 18px;
+          border-top: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        .side-site-link {
+          padding: 11px 14px;
+          border-radius: 12px;
+          border: 1px solid rgba(212, 175, 55, 0.3);
+          background: rgba(212, 175, 55, 0.07);
+          color: var(--gold-light);
+          text-decoration: none;
+          font-size: 13px;
+          font-weight: 600;
+          text-align: center;
+          transition: all 0.25s ease;
+        }
+
+        .side-site-link:hover {
+          background: var(--gold-primary);
+          color: #09090b;
+        }
+
+        .side-logout-btn {
+          padding: 11px 14px;
+          border-radius: 12px;
+          border: 1px solid rgba(239, 68, 68, 0.32);
+          background: rgba(239, 68, 68, 0.08);
+          color: #fca5a5;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.25s ease;
+        }
+
+        .side-logout-btn:hover {
+          background: #ef4444;
+          color: #ffffff;
+        }
+
+        /* MAIN WORKSPACE */
+        .pro-workspace {
+          padding: 28px 34px 64px;
+          min-width: 0;
+        }
+
+        /* COMMAND BAR */
+        .pro-commandbar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 16px;
+          flex-wrap: wrap;
+          margin-bottom: 28px;
+          padding-bottom: 20px;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        .cmd-left {
+          display: flex;
+          align-items: center;
+          gap: 14px;
+        }
+
+        .mobile-menu-toggle {
+          display: none;
+          width: 40px;
+          height: 40px;
+          border-radius: 12px;
+          border: 1px solid rgba(212, 175, 55, 0.35);
+          background: rgba(212, 175, 55, 0.08);
+          color: var(--gold-light);
+          font-size: 18px;
+          cursor: pointer;
+        }
+
+        .cmd-kicker {
           font-size: 11px;
           font-weight: 700;
           letter-spacing: 2px;
           text-transform: uppercase;
           color: var(--gold-primary);
-          margin-bottom: 4px;
         }
 
-        .live-dot {
-          width: 7px;
-          height: 7px;
-          border-radius: 50%;
-          background: #4ade80;
-          box-shadow: 0 0 10px #4ade80;
-        }
-
-        .admin-heading {
+        .cmd-title {
           font-size: clamp(26px, 3vw, 36px);
           line-height: 1.1;
           color: var(--text-main);
         }
 
-        .admin-top-actions {
+        .cmd-actions {
           display: flex;
           align-items: center;
           gap: 12px;
           flex-wrap: wrap;
         }
 
-        .admin-view-site {
-          padding: 11px 20px;
-          border-radius: 12px;
-          border: 1px solid rgba(212, 175, 55, 0.4);
-          background: rgba(212, 175, 55, 0.08);
-          color: var(--gold-light);
-          text-decoration: none;
-          font-size: 13px;
-          font-weight: 600;
-          transition: all 0.3s ease;
-        }
-
-        .admin-view-site:hover {
-          background: var(--gold-primary);
+        .btn-pro-primary {
+          padding: 12px 22px;
+          border-radius: 13px;
+          border: none;
+          background: linear-gradient(135deg, #c9a227, #f5e6b3, #d4af37);
+          background-size: 200% auto;
           color: #09090b;
+          font-size: 13px;
+          font-weight: 700;
+          letter-spacing: 0.6px;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          transition: all 0.3s ease;
+          box-shadow: 0 8px 24px rgba(212, 175, 55, 0.28);
         }
 
-        .admin-logout-btn {
-          padding: 11px 20px;
-          border-radius: 12px;
-          border: 1px solid rgba(239, 68, 68, 0.4);
-          background: rgba(239, 68, 68, 0.1);
-          color: #fca5a5;
+        .btn-pro-primary:hover {
+          background-position: right center;
+          transform: translateY(-2px);
+          box-shadow: 0 12px 30px rgba(212, 175, 55, 0.42);
+        }
+
+        .btn-pro-ghost {
+          padding: 11px 18px;
+          border-radius: 13px;
+          border: 1px solid rgba(255, 255, 255, 0.13);
+          background: rgba(255, 255, 255, 0.03);
+          color: var(--text-main);
           font-size: 13px;
           font-weight: 600;
           cursor: pointer;
-          transition: all 0.3s ease;
+          transition: all 0.25s ease;
         }
 
-        .admin-logout-btn:hover {
-          background: #ef4444;
-          color: #ffffff;
+        .btn-pro-ghost:hover {
+          border-color: var(--gold-primary);
+          color: var(--gold-light);
         }
 
-        /* KPI STATS GRID */
-        .kpi-grid {
+        .tab-view {
+          animation: proPanelFade 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        /* KPI CARDS */
+        .pro-kpi-grid {
           display: grid;
           grid-template-columns: repeat(4, 1fr);
           gap: 18px;
-          margin-bottom: 34px;
-          animation: fadeUp 0.75s ease forwards;
+          margin-bottom: 26px;
         }
 
-        .kpi-card {
+        .pro-kpi-card {
           position: relative;
-          padding: 22px 24px;
-          border-radius: 20px;
-          background: linear-gradient(155deg, #16161d, #0f0f14);
+          padding: 22px 22px 20px;
+          border-radius: 22px;
+          background: linear-gradient(155deg, #15151d 0%, #0d0d12 100%);
           border: 1px solid rgba(255, 255, 255, 0.08);
           overflow: hidden;
           transition: all 0.35s ease;
         }
 
-        .kpi-card:hover {
-          border-color: rgba(212, 175, 55, 0.45);
+        .pro-kpi-card::before {
+          content: "";
+          position: absolute;
+          top: 0;
+          left: 0;
+          right: 0;
+          height: 2px;
+          background: linear-gradient(90deg, transparent, rgba(212, 175, 55, 0.55), transparent);
+          opacity: 0;
+          transition: opacity 0.35s ease;
+        }
+
+        .pro-kpi-card:hover {
+          border-color: rgba(212, 175, 55, 0.4);
           transform: translateY(-4px);
           box-shadow: 0 18px 36px rgba(0, 0, 0, 0.5);
         }
 
-        .kpi-top {
+        .pro-kpi-card:hover::before {
+          opacity: 1;
+        }
+
+        .kpi-row-head {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          margin-bottom: 12px;
+          margin-bottom: 14px;
         }
 
         .kpi-label {
-          font-size: 12px;
+          font-size: 11.5px;
           font-weight: 600;
           letter-spacing: 1px;
           text-transform: uppercase;
           color: var(--text-muted);
         }
 
-        .kpi-icon {
+        .kpi-chip {
           width: 34px;
           height: 34px;
-          border-radius: 10px;
+          border-radius: 11px;
           background: rgba(212, 175, 55, 0.12);
           border: 1px solid rgba(212, 175, 55, 0.28);
           color: var(--gold-light);
@@ -393,425 +743,204 @@ export default function Admin({
           font-size: 15px;
         }
 
-        .kpi-value {
+        .kpi-num {
           font-family: 'Cormorant Garamond', serif;
-          font-size: 34px;
+          font-size: 36px;
           font-weight: 700;
           color: var(--gold-light);
-          line-height: 1.1;
-          margin-bottom: 4px;
+          line-height: 1.05;
+          margin-bottom: 6px;
         }
 
-        .kpi-sub {
+        .kpi-foot {
           font-size: 12px;
           color: #64748b;
+          display: flex;
+          align-items: center;
+          gap: 6px;
         }
 
-        /* STUDIO WORKSPACE: FORM + LIVE PREVIEW */
-        .studio-grid {
+        .kpi-trend-up {
+          color: #4ade80;
+          font-weight: 700;
+        }
+
+        /* DASHBOARD 2-COLUMN ANALYTICS */
+        .dash-split {
           display: grid;
-          grid-template-columns: 1.35fr 0.65fr;
-          gap: 26px;
-          margin-bottom: 44px;
-          align-items: start;
-          scroll-margin-top: 96px;
+          grid-template-columns: 1.25fr 0.75fr;
+          gap: 22px;
+          margin-bottom: 24px;
         }
 
-        .studio-form-card {
-          position: relative;
-          padding: 32px;
-          border-radius: 26px;
-          background: linear-gradient(160deg, #17171f 0%, #0e0e13 100%);
-          border: 1px solid rgba(212, 175, 55, 0.28);
-          box-shadow: 0 24px 55px rgba(0, 0, 0, 0.55);
-          transition: border-color 0.35s ease;
+        .glass-panel {
+          padding: 26px;
+          border-radius: 24px;
+          background: linear-gradient(160deg, #14141c 0%, #0d0d12 100%);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
         }
 
-        .studio-form-card.editing-mode {
-          border-color: rgba(56, 189, 248, 0.6);
-          box-shadow: 0 24px 55px rgba(0, 0, 0, 0.55), 0 0 30px rgba(56, 189, 248, 0.12);
-        }
-
-        .studio-head {
+        .panel-head {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 14px;
-          margin-bottom: 24px;
-          padding-bottom: 18px;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          gap: 12px;
+          margin-bottom: 22px;
         }
 
-        .studio-head h2 {
-          font-size: 28px;
+        .panel-head h3 {
+          font-size: 24px;
           color: var(--text-main);
-          display: flex;
-          align-items: center;
-          gap: 10px;
         }
 
-        .mode-pill {
-          padding: 5px 12px;
-          border-radius: 999px;
-          font-size: 11px;
-          font-family: 'Plus Jakarta Sans', sans-serif;
-          font-weight: 700;
-          letter-spacing: 1px;
-          text-transform: uppercase;
-        }
-
-        .mode-pill.add {
-          background: rgba(212, 175, 55, 0.16);
-          color: var(--gold-light);
-          border: 1px solid rgba(212, 175, 55, 0.4);
-        }
-
-        .mode-pill.edit {
-          background: rgba(56, 189, 248, 0.16);
-          color: #7dd3fc;
-          border: 1px solid rgba(56, 189, 248, 0.45);
-        }
-
-        .cancel-edit-btn {
-          padding: 7px 14px;
-          border-radius: 999px;
-          border: 1px solid rgba(255, 255, 255, 0.18);
-          background: rgba(255, 255, 255, 0.04);
-          color: var(--text-muted);
+        .panel-head span {
           font-size: 12px;
+          color: var(--gold-primary);
           font-weight: 600;
-          cursor: pointer;
-          transition: all 0.25s ease;
         }
 
-        .cancel-edit-btn:hover {
-          border-color: #ef4444;
-          color: #fca5a5;
-        }
-
-        .admin-form {
+        /* CATEGORY DISTRIBUTION CHART */
+        .cat-bars {
           display: flex;
           flex-direction: column;
-          gap: 18px;
+          gap: 15px;
         }
 
-        .admin-row-2 {
-          display: grid;
-          grid-template-columns: 1.2fr 0.8fr;
-          gap: 16px;
-        }
-
-        .admin-row-2-eq {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 16px;
-        }
-
-        .a-field {
+        .cat-bar-item {
           display: flex;
           flex-direction: column;
           gap: 7px;
         }
 
-        .a-label {
-          font-size: 11.5px;
-          font-weight: 600;
-          letter-spacing: 1.3px;
-          text-transform: uppercase;
-          color: var(--gold-light);
-        }
-
-        .a-input,
-        .a-select,
-        .a-textarea {
-          width: 100%;
-          padding: 13px 15px;
-          border-radius: 12px;
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          background: rgba(255, 255, 255, 0.04);
-          color: var(--text-main);
-          font-size: 14px;
-          font-family: inherit;
-          outline: none;
-          transition: all 0.3s ease;
-        }
-
-        .a-select {
-          background: #14141b;
-          cursor: pointer;
-        }
-
-        .a-textarea {
-          min-height: 98px;
-          resize: vertical;
-        }
-
-        .a-input:focus,
-        .a-select:focus,
-        .a-textarea:focus {
-          border-color: var(--gold-primary);
-          background: rgba(212, 175, 55, 0.06);
-          box-shadow: 0 0 0 4px rgba(212, 175, 55, 0.1);
-        }
-
-        .image-tools-row {
+        .cat-bar-meta {
           display: flex;
-          align-items: center;
           justify-content: space-between;
-          gap: 10px;
-          flex-wrap: wrap;
-          margin-top: 4px;
-        }
-
-        .quick-img-chips {
-          display: flex;
-          gap: 6px;
-          flex-wrap: wrap;
-        }
-
-        .quick-img-btn {
-          padding: 5px 10px;
-          border-radius: 8px;
-          border: 1px solid rgba(212, 175, 55, 0.25);
-          background: rgba(212, 175, 55, 0.07);
-          color: var(--gold-light);
-          font-size: 11.5px;
-          cursor: pointer;
-          transition: all 0.25s ease;
-        }
-
-        .quick-img-btn:hover {
-          background: var(--gold-primary);
-          color: #09090b;
-        }
-
-        .upload-file-btn {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 6px 13px;
-          border-radius: 8px;
-          border: 1px dashed rgba(212, 175, 55, 0.5);
-          background: rgba(255, 255, 255, 0.03);
-          color: var(--text-main);
-          font-size: 12px;
-          font-weight: 600;
-          cursor: pointer;
-          transition: all 0.25s ease;
-        }
-
-        .upload-file-btn:hover {
-          border-color: var(--gold-primary);
-          color: var(--gold-light);
-          background: rgba(212, 175, 55, 0.1);
-        }
-
-        .form-error-box {
-          padding: 11px 15px;
-          border-radius: 12px;
-          background: rgba(239, 68, 68, 0.12);
-          border: 1px solid rgba(239, 68, 68, 0.4);
-          color: #fca5a5;
           font-size: 13px;
         }
 
-        .admin-submit-row {
-          display: flex;
-          gap: 12px;
-          margin-top: 4px;
+        .cat-bar-meta strong {
+          color: var(--text-main);
+          font-weight: 600;
         }
 
-        .btn-save-product {
-          flex: 1;
-          padding: 14px 24px;
-          border: none;
-          border-radius: 14px;
-          background: linear-gradient(135deg, #c9a227, #f5e6b3, #d4af37);
-          background-size: 200% auto;
-          color: #09090b;
-          font-size: 14px;
-          font-weight: 700;
-          letter-spacing: 0.7px;
-          text-transform: uppercase;
-          cursor: pointer;
-          transition: all 0.35s ease;
-          box-shadow: 0 10px 28px rgba(212, 175, 55, 0.28);
+        .cat-bar-meta span {
+          color: var(--gold-light);
+          font-weight: 600;
         }
 
-        .btn-save-product.update {
-          background: linear-gradient(135deg, #0284c7, #7dd3fc, #38bdf8);
-          box-shadow: 0 10px 28px rgba(56, 189, 248, 0.28);
-        }
-
-        .btn-save-product:hover {
-          background-position: right center;
-          transform: translateY(-2px);
-        }
-
-        /* LIVE PREVIEW CARD */
-        .preview-panel {
-          padding: 24px;
-          border-radius: 26px;
-          background: linear-gradient(160deg, #15151c 0%, #0d0d11 100%);
-          border: 1px solid rgba(212, 175, 55, 0.24);
-          animation: pulseGlow 5s ease-in-out infinite;
-        }
-
-        .preview-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          margin-bottom: 16px;
-        }
-
-        .preview-header span {
-          font-size: 11.5px;
-          font-weight: 700;
-          letter-spacing: 2px;
-          text-transform: uppercase;
-          color: var(--gold-primary);
-        }
-
-        .preview-live-chip {
-          padding: 3px 10px;
+        .cat-bar-track {
+          width: 100%;
+          height: 9px;
           border-radius: 999px;
-          background: rgba(74, 222, 128, 0.14);
-          border: 1px solid rgba(74, 222, 128, 0.35);
-          color: #86efac;
-          font-size: 10.5px;
-          font-weight: 700;
-        }
-
-        .live-card {
-          border-radius: 20px;
+          background: rgba(255, 255, 255, 0.06);
           overflow: hidden;
-          background: #101015;
-          border: 1px solid rgba(212, 175, 55, 0.3);
-          box-shadow: 0 18px 36px rgba(0, 0, 0, 0.55);
         }
 
-        .live-card-media {
+        .cat-bar-fill {
+          height: 100%;
+          border-radius: 999px;
+          background: linear-gradient(90deg, #9a741b, #d4af37, #f5e6b3);
+          animation: barGrow 0.8s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        /* FLAGSHIP SPOTLIGHT */
+        .flagship-box {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+
+        .flagship-media {
           position: relative;
-          aspect-ratio: 4 / 3;
-          background: #09090c;
+          border-radius: 18px;
           overflow: hidden;
+          aspect-ratio: 16 / 10;
+          border: 1px solid rgba(212, 175, 55, 0.28);
         }
 
-        .live-card-media img {
+        .flagship-media img {
           width: 100%;
           height: 100%;
           object-fit: cover;
-          display: block;
         }
 
-        .live-card-cat {
+        .flagship-tag {
           position: absolute;
           top: 12px;
           left: 12px;
-          padding: 4px 11px;
+          padding: 5px 12px;
           border-radius: 999px;
-          background: rgba(9, 9, 11, 0.8);
-          border: 1px solid rgba(212, 175, 55, 0.35);
+          background: rgba(9, 9, 11, 0.82);
+          border: 1px solid rgba(212, 175, 55, 0.45);
           color: var(--gold-light);
           font-size: 11px;
-          font-weight: 600;
+          font-weight: 700;
         }
 
-        .live-card-body {
-          padding: 18px;
-        }
-
-        .live-card-title {
+        .flagship-title {
           font-family: 'Cormorant Garamond', serif;
-          font-size: 23px;
+          font-size: 25px;
           color: var(--text-main);
-          margin-bottom: 6px;
-          line-height: 1.2;
+          line-height: 1.15;
         }
 
-        .live-card-desc {
-          font-size: 13px;
-          color: var(--text-muted);
-          line-height: 1.6;
-          margin-bottom: 16px;
-          display: -webkit-box;
-          -webkit-line-clamp: 3;
-          -webkit-box-orient: vertical;
-          overflow: hidden;
-          min-height: 42px;
-        }
-
-        .live-card-foot {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding-top: 12px;
-          border-top: 1px solid rgba(255, 255, 255, 0.08);
-        }
-
-        .live-card-price {
-          font-size: 20px;
+        .flagship-price {
+          font-size: 22px;
           font-weight: 700;
           color: var(--gold-light);
         }
 
-        .live-card-tag {
-          font-size: 11.5px;
-          color: var(--gold-primary);
-          font-weight: 600;
+        .flagship-desc {
+          font-size: 13px;
+          color: var(--text-muted);
+          line-height: 1.6;
         }
 
-        /* INVENTORY SECTION */
-        .inventory-card {
-          border-radius: 26px;
-          background: linear-gradient(160deg, #16161e 0%, #0d0d12 100%);
-          border: 1px solid rgba(212, 175, 55, 0.24);
-          padding: 28px;
-          box-shadow: 0 24px 55px rgba(0, 0, 0, 0.55);
-        }
-
-        .inv-header {
+        /* PRODUCTS TOOLBAR */
+        .prod-toolbar {
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 18px;
+          gap: 14px;
           flex-wrap: wrap;
-          margin-bottom: 24px;
+          margin-bottom: 22px;
+          padding: 18px 20px;
+          border-radius: 20px;
+          background: rgba(20, 20, 28, 0.85);
+          border: 1px solid rgba(212, 175, 55, 0.2);
         }
 
-        .inv-header h2 {
-          font-size: 30px;
-          color: var(--text-main);
-        }
-
-        .inv-filters {
+        .toolbar-filters {
           display: flex;
           align-items: center;
           gap: 12px;
           flex-wrap: wrap;
+          flex: 1;
         }
 
-        .inv-search {
-          width: 260px;
-          padding: 10px 14px;
-          border-radius: 10px;
+        .pro-input {
+          padding: 11px 14px;
+          border-radius: 11px;
           border: 1px solid rgba(255, 255, 255, 0.12);
           background: rgba(255, 255, 255, 0.04);
           color: var(--text-main);
           font-size: 13.5px;
           font-family: inherit;
           outline: none;
+          transition: all 0.25s ease;
         }
 
-        .inv-search:focus {
+        .pro-input:focus {
           border-color: var(--gold-primary);
+          background: rgba(212, 175, 55, 0.06);
         }
 
-        .inv-select {
-          padding: 10px 14px;
-          border-radius: 10px;
+        .pro-select {
+          padding: 11px 14px;
+          border-radius: 11px;
           border: 1px solid rgba(255, 255, 255, 0.12);
-          background: #131319;
+          background: #12121a;
           color: var(--text-main);
           font-size: 13.5px;
           font-family: inherit;
@@ -819,133 +948,517 @@ export default function Admin({
           cursor: pointer;
         }
 
-        /* PRODUCT MANAGEMENT LIST */
-        .inv-list {
+        .view-switcher {
+          display: inline-flex;
+          padding: 4px;
+          border-radius: 12px;
+          background: rgba(255, 255, 255, 0.05);
+          border: 1px solid rgba(255, 255, 255, 0.09);
+        }
+
+        .view-btn {
+          padding: 7px 14px;
+          border-radius: 9px;
+          border: none;
+          background: transparent;
+          color: var(--text-muted);
+          font-size: 12.5px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.25s ease;
+        }
+
+        .view-btn.active {
+          background: linear-gradient(135deg, #d4af37, #f3e5ab);
+          color: #09090b;
+        }
+
+        /* TABLE VIEW */
+        .pro-table-wrap {
+          border-radius: 22px;
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          background: linear-gradient(180deg, #14141c, #0e0e14);
+          overflow-x: auto;
+        }
+
+        .pro-table {
+          width: 100%;
+          border-collapse: collapse;
+          min-width: 780px;
+        }
+
+        .pro-table th {
+          text-align: left;
+          padding: 16px 20px;
+          font-size: 11px;
+          font-weight: 700;
+          letter-spacing: 1.6px;
+          text-transform: uppercase;
+          color: var(--gold-primary);
+          border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+          background: rgba(212, 175, 55, 0.04);
+        }
+
+        .pro-table td {
+          padding: 14px 20px;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+          vertical-align: middle;
+        }
+
+        .pro-table tbody tr {
+          transition: background 0.25s ease;
+        }
+
+        .pro-table tbody tr:hover {
+          background: rgba(212, 175, 55, 0.045);
+        }
+
+        .tbl-product {
           display: flex;
-          flex-direction: column;
+          align-items: center;
           gap: 14px;
         }
 
-        .inv-row {
-          display: grid;
-          grid-template-columns: 78px 1.6fr 0.7fr 0.8fr 180px;
-          gap: 18px;
-          align-items: center;
-          padding: 14px 18px;
-          border-radius: 18px;
-          background: rgba(255, 255, 255, 0.025);
-          border: 1px solid rgba(255, 255, 255, 0.07);
-          transition: all 0.3s ease;
-        }
-
-        .inv-row:hover {
-          border-color: rgba(212, 175, 55, 0.4);
-          background: rgba(212, 175, 55, 0.05);
-          transform: translateX(4px);
-        }
-
-        .inv-row.active-edit {
-          border-color: rgba(56, 189, 248, 0.65);
-          background: rgba(56, 189, 248, 0.08);
-        }
-
-        .inv-thumb {
-          width: 72px;
-          height: 72px;
-          border-radius: 14px;
+        .tbl-thumb {
+          width: 58px;
+          height: 58px;
+          border-radius: 13px;
           object-fit: cover;
           border: 1px solid rgba(212, 175, 55, 0.28);
-          background: #0a0a0d;
+          flex-shrink: 0;
         }
 
-        .inv-info h3 {
-          font-size: 21px;
+        .tbl-name {
+          font-family: 'Cormorant Garamond', serif;
+          font-size: 20px;
+          font-weight: 600;
           color: var(--text-main);
           line-height: 1.2;
-          margin-bottom: 4px;
+          margin-bottom: 3px;
         }
 
-        .inv-info p {
-          font-size: 13px;
+        .tbl-desc {
+          font-size: 12.5px;
           color: var(--text-muted);
-          display: -webkit-box;
-          -webkit-line-clamp: 2;
-          -webkit-box-orient: vertical;
+          max-width: 340px;
+          white-space: nowrap;
           overflow: hidden;
+          text-overflow: ellipsis;
         }
 
-        .inv-cat-tag {
+        .cat-pill-sm {
           display: inline-block;
           padding: 5px 12px;
           border-radius: 999px;
           background: rgba(212, 175, 55, 0.12);
           border: 1px solid rgba(212, 175, 55, 0.3);
           color: var(--gold-light);
-          font-size: 12px;
+          font-size: 11.5px;
           font-weight: 600;
-          text-align: center;
         }
 
-        .inv-price {
-          font-size: 19px;
+        .tbl-price {
+          font-size: 17px;
           font-weight: 700;
           color: var(--gold-light);
         }
 
-        .inv-actions {
+        .row-btn-group {
           display: flex;
+          gap: 7px;
           justify-content: flex-end;
-          gap: 8px;
         }
 
-        .btn-row-edit {
-          padding: 9px 14px;
+        .icon-act-btn {
+          padding: 8px 12px;
           border-radius: 10px;
-          border: 1px solid rgba(56, 189, 248, 0.4);
-          background: rgba(56, 189, 248, 0.1);
-          color: #7dd3fc;
-          font-size: 12.5px;
+          border: 1px solid rgba(255, 255, 255, 0.12);
+          background: rgba(255, 255, 255, 0.04);
+          color: var(--text-main);
+          font-size: 12px;
           font-weight: 600;
           cursor: pointer;
-          transition: all 0.25s ease;
+          transition: all 0.22s ease;
         }
 
-        .btn-row-edit:hover {
+        .icon-act-btn.edit {
+          border-color: rgba(56, 189, 248, 0.38);
+          color: #7dd3fc;
+          background: rgba(56, 189, 248, 0.08);
+        }
+
+        .icon-act-btn.edit:hover {
           background: #0ea5e9;
           color: #ffffff;
         }
 
-        .btn-row-del {
-          padding: 9px 14px;
-          border-radius: 10px;
-          border: 1px solid rgba(239, 68, 68, 0.4);
-          background: rgba(239, 68, 68, 0.1);
+        .icon-act-btn.dup:hover {
+          border-color: var(--gold-primary);
+          color: var(--gold-light);
+        }
+
+        .icon-act-btn.del {
+          border-color: rgba(239, 68, 68, 0.38);
           color: #fca5a5;
+          background: rgba(239, 68, 68, 0.08);
+        }
+
+        .icon-act-btn.del:hover {
+          background: #ef4444;
+          color: #ffffff;
+        }
+
+        /* GRID VIEW */
+        .pro-grid-cards {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 22px;
+        }
+
+        .admin-p-card {
+          border-radius: 22px;
+          overflow: hidden;
+          background: linear-gradient(180deg, #16161f, #0e0e14);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          display: flex;
+          flex-direction: column;
+          transition: all 0.35s ease;
+        }
+
+        .admin-p-card:hover {
+          border-color: rgba(212, 175, 55, 0.45);
+          transform: translateY(-6px);
+          box-shadow: 0 22px 44px rgba(0, 0, 0, 0.55);
+        }
+
+        .admin-p-img {
+          position: relative;
+          aspect-ratio: 4 / 3;
+          background: #09090d;
+          overflow: hidden;
+        }
+
+        .admin-p-img img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+        }
+
+        .admin-p-cat {
+          position: absolute;
+          top: 12px;
+          left: 12px;
+          padding: 4px 11px;
+          border-radius: 999px;
+          background: rgba(9, 9, 11, 0.8);
+          border: 1px solid rgba(212, 175, 55, 0.38);
+          color: var(--gold-light);
+          font-size: 11px;
+          font-weight: 600;
+        }
+
+        .admin-p-body {
+          padding: 18px;
+          display: flex;
+          flex-direction: column;
+          flex: 1;
+        }
+
+        .admin-p-body h4 {
+          font-family: 'Cormorant Garamond', serif;
+          font-size: 22px;
+          color: var(--text-main);
+          margin-bottom: 6px;
+        }
+
+        .admin-p-body p {
+          font-size: 13px;
+          color: var(--text-muted);
+          line-height: 1.55;
+          margin-bottom: 16px;
+          flex: 1;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+        }
+
+        .admin-p-foot {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding-top: 14px;
+          border-top: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        /* ORDERS CRM */
+        .orders-stack {
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+
+        .order-card {
+          padding: 22px 24px;
+          border-radius: 22px;
+          background: linear-gradient(155deg, #15151e, #0e0e14);
+          border: 1px solid rgba(212, 175, 55, 0.2);
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+        }
+
+        .order-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 14px;
+          flex-wrap: wrap;
+          padding-bottom: 14px;
+          border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+        }
+
+        .order-id {
+          font-family: 'Cormorant Garamond', serif;
+          font-size: 24px;
+          font-weight: 700;
+          color: var(--gold-light);
+        }
+
+        .order-date {
+          font-size: 12px;
+          color: var(--text-muted);
+          margin-left: 10px;
+        }
+
+        .order-meta-grid {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 14px;
+          font-size: 13px;
+        }
+
+        .order-meta-box span {
+          display: block;
+          font-size: 10.5px;
+          letter-spacing: 1.4px;
+          text-transform: uppercase;
+          color: #64748b;
+          margin-bottom: 3px;
+        }
+
+        .order-meta-box strong {
+          color: var(--text-main);
+        }
+
+        .order-items-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 8px;
+        }
+
+        .order-item-chip {
+          padding: 6px 12px;
+          border-radius: 10px;
+          background: rgba(255, 255, 255, 0.04);
+          border: 1px solid rgba(255, 255, 255, 0.08);
           font-size: 12.5px;
+          color: var(--text-main);
+        }
+
+        .order-item-chip b {
+          color: var(--gold-light);
+        }
+
+        .order-bottom {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+        }
+
+        .status-pills {
+          display: flex;
+          gap: 7px;
+          flex-wrap: wrap;
+        }
+
+        .status-pill-btn {
+          padding: 6px 12px;
+          border-radius: 999px;
+          border: 1px solid rgba(255, 255, 255, 0.1);
+          background: rgba(255, 255, 255, 0.03);
+          color: var(--text-muted);
+          font-size: 12px;
           font-weight: 600;
           cursor: pointer;
           transition: all 0.25s ease;
         }
 
-        .btn-row-del:hover {
-          background: #ef4444;
-          color: #ffffff;
+        /* SLIDE-OVER PRODUCT EDITOR DRAWER */
+        .editor-backdrop {
+          position: fixed;
+          inset: 0;
+          z-index: 2300;
+          background: rgba(4, 4, 8, 0.78);
+          backdrop-filter: blur(12px);
+          display: flex;
+          justify-content: flex-end;
         }
 
-        .inv-empty {
-          text-align: center;
-          padding: 52px 20px;
+        .editor-drawer {
+          width: 100%;
+          max-width: 600px;
+          height: 100vh;
+          background: linear-gradient(180deg, #14141d 0%, #0b0b10 100%);
+          border-left: 1px solid rgba(212, 175, 55, 0.34);
+          box-shadow: -25px 0 70px rgba(0, 0, 0, 0.82);
+          display: flex;
+          flex-direction: column;
+          animation: proDrawerSlide 0.36s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+
+        .editor-head {
+          padding: 22px 26px;
+          border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+        }
+
+        .editor-head h2 {
+          font-size: 28px;
+          color: var(--text-main);
+        }
+
+        .editor-close {
+          width: 36px;
+          height: 36px;
+          border-radius: 50%;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          background: rgba(255, 255, 255, 0.04);
           color: var(--text-muted);
-          border-radius: 18px;
-          border: 1px dashed rgba(212, 175, 55, 0.25);
+          cursor: pointer;
+          font-size: 16px;
+          transition: all 0.25s ease;
         }
 
-        /* DELETE CONFIRM MODAL */
+        .editor-close:hover {
+          border-color: var(--gold-primary);
+          color: var(--gold-light);
+          transform: rotate(90deg);
+        }
+
+        .editor-body {
+          flex: 1;
+          overflow-y: auto;
+          padding: 24px 26px;
+          display: flex;
+          flex-direction: column;
+          gap: 18px;
+        }
+
+        .mini-live-preview {
+          display: grid;
+          grid-template-columns: 105px 1fr;
+          gap: 16px;
+          padding: 14px;
+          border-radius: 18px;
+          background: rgba(212, 175, 55, 0.06);
+          border: 1px solid rgba(212, 175, 55, 0.28);
+          align-items: center;
+        }
+
+        .mini-live-preview img {
+          width: 105px;
+          height: 92px;
+          border-radius: 12px;
+          object-fit: cover;
+          border: 1px solid rgba(212, 175, 55, 0.3);
+        }
+
+        .ed-grid-2 {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 14px;
+        }
+
+        .ed-field {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+
+        .ed-label {
+          font-size: 11px;
+          font-weight: 700;
+          letter-spacing: 1.4px;
+          text-transform: uppercase;
+          color: var(--gold-light);
+        }
+
+        .ed-textarea {
+          min-height: 92px;
+          resize: vertical;
+        }
+
+        .quick-preset-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          align-items: center;
+        }
+
+        .preset-chip {
+          padding: 5px 10px;
+          border-radius: 8px;
+          border: 1px solid rgba(212, 175, 55, 0.26);
+          background: rgba(212, 175, 55, 0.08);
+          color: var(--gold-light);
+          font-size: 11px;
+          cursor: pointer;
+          transition: all 0.2s ease;
+        }
+
+        .preset-chip:hover {
+          background: var(--gold-primary);
+          color: #09090b;
+        }
+
+        .upload-lbl {
+          padding: 5px 11px;
+          border-radius: 8px;
+          border: 1px dashed rgba(212, 175, 55, 0.55);
+          color: var(--text-main);
+          font-size: 11.5px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+
+        .ed-error {
+          padding: 11px 14px;
+          border-radius: 12px;
+          background: rgba(239, 68, 68, 0.12);
+          border: 1px solid rgba(239, 68, 68, 0.42);
+          color: #fca5a5;
+          font-size: 13px;
+        }
+
+        .editor-foot {
+          padding: 18px 26px 22px;
+          border-top: 1px solid rgba(212, 175, 55, 0.18);
+          display: flex;
+          gap: 12px;
+          background: rgba(11, 11, 16, 0.96);
+        }
+
+        /* DELETE MODAL & TOAST */
         .del-backdrop {
           position: fixed;
           inset: 0;
-          z-index: 2500;
-          background: rgba(5, 5, 8, 0.8);
+          z-index: 2600;
+          background: rgba(4, 4, 8, 0.82);
           backdrop-filter: blur(12px);
           display: flex;
           align-items: center;
@@ -953,79 +1466,30 @@ export default function Admin({
           padding: 20px;
         }
 
-        .del-modal {
+        .del-dialog {
           width: 100%;
-          max-width: 420px;
-          padding: 32px 28px;
+          max-width: 410px;
+          padding: 30px 26px;
           border-radius: 24px;
-          background: linear-gradient(160deg, #191922, #0e0e13);
+          background: linear-gradient(160deg, #181822, #0d0d13);
           border: 1px solid rgba(239, 68, 68, 0.45);
           text-align: center;
-          box-shadow: 0 28px 70px rgba(0, 0, 0, 0.8);
-          animation: scaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          box-shadow: 0 28px 70px rgba(0, 0, 0, 0.85);
+          animation: scaleIn 0.28s ease forwards;
         }
 
-        .del-icon {
-          width: 56px;
-          height: 56px;
-          margin: 0 auto 16px;
-          border-radius: 50%;
-          background: rgba(239, 68, 68, 0.14);
-          border: 1px solid rgba(239, 68, 68, 0.45);
-          color: #fca5a5;
-          font-size: 24px;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-        }
-
-        .del-modal h3 {
+        .del-dialog h3 {
           font-size: 28px;
-          color: var(--text-main);
-          margin-bottom: 8px;
+          margin: 12px 0 8px;
         }
 
-        .del-modal p {
-          font-size: 14px;
+        .del-dialog p {
+          font-size: 13.5px;
           color: var(--text-muted);
-          margin-bottom: 24px;
-          line-height: 1.65;
+          margin-bottom: 22px;
         }
 
-        .del-modal p strong {
-          color: var(--gold-light);
-        }
-
-        .del-btn-group {
-          display: flex;
-          gap: 12px;
-        }
-
-        .del-cancel {
-          flex: 1;
-          padding: 12px;
-          border-radius: 12px;
-          border: 1px solid rgba(255, 255, 255, 0.16);
-          background: rgba(255, 255, 255, 0.05);
-          color: var(--text-main);
-          font-weight: 600;
-          cursor: pointer;
-        }
-
-        .del-confirm {
-          flex: 1;
-          padding: 12px;
-          border-radius: 12px;
-          border: none;
-          background: #ef4444;
-          color: #ffffff;
-          font-weight: 700;
-          cursor: pointer;
-          box-shadow: 0 8px 22px rgba(239, 68, 68, 0.35);
-        }
-
-        /* TOAST NOTIFICATION */
-        .admin-toast {
+        .pro-toast {
           position: fixed;
           right: 26px;
           bottom: 26px;
@@ -1038,464 +1502,898 @@ export default function Admin({
           display: flex;
           align-items: center;
           gap: 10px;
-          box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
-          animation: toastSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+          animation: proToastIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
         }
 
-        .admin-toast.success {
-          background: rgba(15, 28, 22, 0.94);
+        .pro-toast.success {
+          background: rgba(14, 28, 21, 0.95);
           border: 1px solid rgba(74, 222, 128, 0.5);
           color: #86efac;
         }
-
-        .admin-toast.info {
-          background: rgba(16, 24, 38, 0.94);
+        .pro-toast.info {
+          background: rgba(14, 24, 38, 0.95);
           border: 1px solid rgba(56, 189, 248, 0.5);
           color: #7dd3fc;
         }
-
-        .admin-toast.danger {
-          background: rgba(34, 15, 18, 0.94);
+        .pro-toast.danger {
+          background: rgba(34, 15, 18, 0.95);
           border: 1px solid rgba(248, 113, 113, 0.5);
           color: #fca5a5;
         }
 
-        @media (max-width: 1120px) {
-          .kpi-grid {
+        .empty-state-box {
+          text-align: center;
+          padding: 58px 20px;
+          border-radius: 22px;
+          border: 1px dashed rgba(212, 175, 55, 0.28);
+          color: var(--text-muted);
+        }
+
+        @media (max-width: 1180px) {
+          .pro-kpi-grid {
             grid-template-columns: repeat(2, 1fr);
           }
-          .studio-grid {
+          .dash-split {
             grid-template-columns: 1fr;
           }
-          .inv-row {
-            grid-template-columns: 72px 1fr auto;
+          .pro-grid-cards {
+            grid-template-columns: repeat(2, 1fr);
           }
-          .inv-cat-tag,
-          .inv-price {
-            grid-column: 2;
+        }
+
+        @media (max-width: 960px) {
+          .pro-admin-shell {
+            grid-template-columns: 1fr;
           }
-          .inv-actions {
-            grid-column: 3;
-            grid-row: 1 / span 3;
-            flex-direction: column;
+          .pro-sidebar {
+            position: fixed;
+            top: 70px;
+            left: 0;
+            width: 270px;
+            height: calc(100vh - 70px);
+            transform: translateX(-105%);
+            transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+            box-shadow: 20px 0 60px rgba(0, 0, 0, 0.8);
+          }
+          .pro-sidebar.mobile-open {
+            transform: translateX(0);
+          }
+          .mobile-menu-toggle {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+          }
+          .pro-workspace {
+            padding: 22px 18px 50px;
           }
         }
 
         @media (max-width: 640px) {
-          .kpi-grid,
-          .admin-row-2,
-          .admin-row-2-eq {
+          .pro-kpi-grid,
+          .pro-grid-cards,
+          .order-meta-grid,
+          .ed-grid-2 {
             grid-template-columns: 1fr;
-          }
-          .studio-form-card,
-          .inventory-card,
-          .admin-topbar {
-            padding: 22px 18px;
-          }
-          .inv-search {
-            width: 100%;
-          }
-          .inv-row {
-            grid-template-columns: 1fr;
-            text-align: left;
-          }
-          .inv-cat-tag,
-          .inv-price,
-          .inv-actions {
-            grid-column: auto;
-            grid-row: auto;
-            flex-direction: row;
-            justify-content: flex-start;
           }
         }
       `}</style>
 
-      <div className="admin-page">
-        {/* 1. EXECUTIVE TOPBAR */}
-        <header className="admin-topbar">
-          <div className="admin-identity">
-            <div className="admin-avatar">S</div>
-            <div>
-              <div className="admin-role-tag">
-                <span className="live-dot" />
-                Xush kelibsiz, Said • Bosh Administrator
+      <div className="pro-admin-shell">
+        {/* LEFT EXECUTIVE SIDEBAR */}
+        <aside className={`pro-sidebar ${mobileNavOpen ? "mobile-open" : ""}`}>
+          <div>
+            <div className="sidebar-profile">
+              <div className="profile-ring">S</div>
+              <div className="profile-meta">
+                <strong>Said (Admin)</strong>
+                <span>
+                  <i className="status-dot-green" /> Executive Access
+                </span>
               </div>
-              <h1 className="admin-heading">
-                AURELIA <span className="gold-gradient-text">Boshqaruv Paneli</span>
-              </h1>
             </div>
+
+            <div className="sidebar-section-label">Boshqaruv</div>
+            <nav className="sidebar-nav">
+              {navTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`side-btn ${activeTab === tab.id ? "active" : ""}`}
+                  onClick={() => {
+                    setActiveTab(tab.id);
+                    setMobileNavOpen(false);
+                  }}
+                >
+                  <span className="side-btn-left">
+                    <span className="side-icon">{tab.icon}</span>
+                    <span>{tab.label}</span>
+                  </span>
+                  {tab.badge !== undefined && tab.badge !== null && (
+                    <span className={`side-badge ${tab.alert ? "alert" : ""}`}>
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </nav>
           </div>
 
-          <div className="admin-top-actions">
-            <Link to="/catalog" className="admin-view-site">
-              ✦ Katalogni Ko‘rish
+          <div className="sidebar-footer">
+            <Link to="/catalog" className="side-site-link">
+              ✦ Do‘konni Ko‘rish
             </Link>
             <button
               type="button"
               onClick={onLogout}
-              className="admin-logout-btn"
+              className="side-logout-btn"
             >
-              ⏻ Chiqish
+              ⏻ Tizimdan Chiqish
             </button>
           </div>
-        </header>
+        </aside>
 
-        {/* 2. KPI STATISTICS */}
-        <section className="kpi-grid">
-          <div className="kpi-card">
-            <div className="kpi-top">
-              <span className="kpi-label">Jami Mahsulotlar</span>
-              <span className="kpi-icon">◈</span>
-            </div>
-            <div className="kpi-value">{stats.count} ta</div>
-            <div className="kpi-sub">LocalStorage bilan sinxron</div>
-          </div>
-
-          <div className="kpi-card">
-            <div className="kpi-top">
-              <span className="kpi-label">Umumiy Katalog Qiymati</span>
-              <span className="kpi-icon">✦</span>
-            </div>
-            <div className="kpi-value">
-              ${stats.totalValue.toLocaleString()}
-            </div>
-            <div className="kpi-sub">Barcha faol taqinchoqlar</div>
-          </div>
-
-          <div className="kpi-card">
-            <div className="kpi-top">
-              <span className="kpi-label">O‘rtacha Narx</span>
-              <span className="kpi-icon">❖</span>
-            </div>
-            <div className="kpi-value">
-              ${stats.avgPrice.toLocaleString()}
-            </div>
-            <div className="kpi-sub">Har bir buyum bo‘yicha</div>
-          </div>
-
-          <div className="kpi-card">
-            <div className="kpi-top">
-              <span className="kpi-label">Eng Qimmat Buyum</span>
-              <span className="kpi-icon">♛</span>
-            </div>
-            <div className="kpi-value">
-              ${stats.maxPrice.toLocaleString()}
-            </div>
-            <div className="kpi-sub">Flagman VIP segmenti</div>
-          </div>
-        </section>
-
-        {/* 3. FORM STUDIO + LIVE CARD PREVIEW */}
-        <section className="studio-grid" ref={formSectionRef}>
-          <div
-            className={`studio-form-card ${
-              editingId !== null ? "editing-mode" : ""
-            }`}
-          >
-            <div className="studio-head">
-              <h2>
-                {editingId !== null ? "Mahsulotni Tahrirlash" : "Yangi Mahsulot Qo‘shish"}
-                <span
-                  className={`mode-pill ${editingId !== null ? "edit" : "add"}`}
-                >
-                  {editingId !== null ? "Tahrirlash" : "Yangi"}
-                </span>
-              </h2>
-
-              {editingId !== null && (
-                <button
-                  type="button"
-                  className="cancel-edit-btn"
-                  onClick={handleCancelEdit}
-                >
-                  ✕ Bekor qilish
-                </button>
-              )}
+        {/* MAIN WORKSPACE */}
+        <section className="pro-workspace">
+          {/* TOP COMMAND BAR */}
+          <header className="pro-commandbar">
+            <div className="cmd-left">
+              <button
+                type="button"
+                className="mobile-menu-toggle"
+                onClick={() => setMobileNavOpen((prev) => !prev)}
+                aria-label="Admin menyu"
+              >
+                ☰
+              </button>
+              <div>
+                <div className="cmd-kicker">AURELIA Executive OS</div>
+                <h1 className="cmd-title">
+                  {activeTab === "dashboard" && "Umumiy Ko‘rinish"}
+                  {activeTab === "products" && "Mahsulotlar Katalogi"}
+                  {activeTab === "orders" && "Mijozlar Buyurtmalari"}
+                  {activeTab === "analytics" && "Tahlil va Ma’lumotlar"}
+                </h1>
+              </div>
             </div>
 
-            <form className="admin-form" onSubmit={handleSubmit}>
-              <div className="admin-row-2">
-                <div className="a-field">
-                  <label className="a-label" htmlFor="p-name">
-                    Mahsulot Nomi *
-                  </label>
-                  <input
-                    id="p-name"
-                    name="name"
-                    type="text"
-                    className="a-input"
-                    placeholder="Masalan: Aurelia Imperial Diamond Uzuk"
-                    value={form.name}
-                    onChange={handleInputChange}
-                  />
+            <div className="cmd-actions">
+              <button
+                type="button"
+                className="btn-pro-ghost"
+                onClick={handleExportJSON}
+              >
+                ↓ Zaxira (.JSON)
+              </button>
+              <button
+                type="button"
+                className="btn-pro-primary"
+                onClick={openCreateDrawer}
+              >
+                <span>+</span> Yangi Taqinchoq
+              </button>
+            </div>
+          </header>
+
+          {/* ================= TAB 1: DASHBOARD ================= */}
+          {activeTab === "dashboard" && (
+            <div className="tab-view">
+              <div className="pro-kpi-grid">
+                <div className="pro-kpi-card">
+                  <div className="kpi-row-head">
+                    <span className="kpi-label">Jami Mahsulotlar</span>
+                    <span className="kpi-chip">◈</span>
+                  </div>
+                  <div className="kpi-num">{analytics.count} ta</div>
+                  <div className="kpi-foot">
+                    <span className="kpi-trend-up">● Faol</span> LocalStorage sinxron
+                  </div>
                 </div>
 
-                <div className="a-field">
-                  <label className="a-label" htmlFor="p-price">
-                    Narxi (USD $) *
-                  </label>
-                  <input
-                    id="p-price"
-                    name="price"
-                    type="number"
-                    min="1"
-                    step="any"
-                    className="a-input"
-                    placeholder="1450"
-                    value={form.price}
-                    onChange={handleInputChange}
-                  />
+                <div className="pro-kpi-card">
+                  <div className="kpi-row-head">
+                    <span className="kpi-label">Katalog Qiymati</span>
+                    <span className="kpi-chip">✦</span>
+                  </div>
+                  <div className="kpi-num">
+                    ${analytics.catalogValue.toLocaleString()}
+                  </div>
+                  <div className="kpi-foot">O‘rtacha: ${analytics.avgPrice.toLocaleString()}</div>
+                </div>
+
+                <div className="pro-kpi-card">
+                  <div className="kpi-row-head">
+                    <span className="kpi-label">Savdo Daromadi</span>
+                    <span className="kpi-chip">♛</span>
+                  </div>
+                  <div className="kpi-num">
+                    ${analytics.revenue.toLocaleString()}
+                  </div>
+                  <div className="kpi-foot">
+                    Jami {analytics.orderCount} ta buyurtmadan
+                  </div>
+                </div>
+
+                <div className="pro-kpi-card">
+                  <div className="kpi-row-head">
+                    <span className="kpi-label">Yangi Buyurtmalar</span>
+                    <span className="kpi-chip">❖</span>
+                  </div>
+                  <div className="kpi-num">{analytics.newOrdersCount} ta</div>
+                  <div className="kpi-foot">Tasdiqlash kutilmoqda</div>
                 </div>
               </div>
 
-              <div className="admin-row-2-eq">
-                <div className="a-field">
-                  <label className="a-label" htmlFor="p-category">
-                    Kategoriya
-                  </label>
+              <div className="dash-split">
+                {/* CATEGORY DISTRIBUTION BAR CHART */}
+                <div className="glass-panel">
+                  <div className="panel-head">
+                    <h3>Kategoriyalar Bo‘yicha Ulush</h3>
+                    <span>Qiymat & Soni</span>
+                  </div>
+
+                  <div className="cat-bars">
+                    {analytics.categoriesBreakdown.map((cat) => {
+                      const pct = Math.round(
+                        (cat.value / analytics.maxCatValue) * 100
+                      );
+                      return (
+                        <div className="cat-bar-item" key={cat.name}>
+                          <div className="cat-bar-meta">
+                            <strong>
+                              {cat.name} ({cat.count} ta)
+                            </strong>
+                            <span>${cat.value.toLocaleString()}</span>
+                          </div>
+                          <div className="cat-bar-track">
+                            <div
+                              className="cat-bar-fill"
+                              style={{ width: `${Math.max(pct, cat.count > 0 ? 8 : 0)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* FLAGSHIP HIGHEST VALUE PIECE */}
+                <div className="glass-panel">
+                  <div className="panel-head">
+                    <h3>Flagman Taqinchoq</h3>
+                    <span>Eng Qimmat</span>
+                  </div>
+
+                  {analytics.maxProduct ? (
+                    <div className="flagship-box">
+                      <div className="flagship-media">
+                        <img
+                          src={analytics.maxProduct.image}
+                          alt={analytics.maxProduct.name}
+                        />
+                        <span className="flagship-tag">
+                          {analytics.maxProduct.category}
+                        </span>
+                      </div>
+                      <h4 className="flagship-title">
+                        {analytics.maxProduct.name}
+                      </h4>
+                      <div className="flagship-price">
+                        ${Number(analytics.maxProduct.price).toLocaleString()}
+                      </div>
+                      <p className="flagship-desc">
+                        {analytics.maxProduct.description}
+                      </p>
+                      <button
+                        type="button"
+                        className="btn-pro-ghost"
+                        onClick={() => openEditDrawer(analytics.maxProduct)}
+                      >
+                        ✎ Tahrirlash
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="empty-state-box">Hozircha mahsulot yo‘q</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ================= TAB 2: PRODUCTS CRUD ================= */}
+          {activeTab === "products" && (
+            <div className="tab-view">
+              <div className="prod-toolbar">
+                <div className="toolbar-filters">
+                  <input
+                    type="text"
+                    className="pro-input"
+                    style={{ minWidth: "230px", flex: 1 }}
+                    placeholder="Nomi, kategoriya yoki izoh bo‘yicha qidirish..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                  />
+
                   <select
-                    id="p-category"
-                    name="category"
-                    className="a-select"
-                    value={form.category}
-                    onChange={handleInputChange}
+                    className="pro-select"
+                    value={filterCat}
+                    onChange={(e) => setFilterCat(e.target.value)}
                   >
-                    {CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
+                    <option value="Barchasi">Barcha kategoriyalar</option>
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
                       </option>
                     ))}
                   </select>
+
+                  <select
+                    className="pro-select"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                  >
+                    <option value="newest">Saralash: Yangilari</option>
+                    <option value="price-desc">Narx: Qimmatdan</option>
+                    <option value="price-asc">Narx: Arzondan</option>
+                    <option value="name-asc">Alifbo (A-Z)</option>
+                  </select>
                 </div>
 
-                <div className="a-field">
-                  <label className="a-label" htmlFor="p-image">
-                    Mahsulot Rasmi (URL yoki Fayl) *
-                  </label>
-                  <input
-                    id="p-image"
-                    name="image"
-                    type="text"
-                    className="a-input"
-                    placeholder="https://images.unsplash.com/..."
-                    value={form.image}
-                    onChange={handleInputChange}
-                  />
+                <div className="view-switcher">
+                  <button
+                    type="button"
+                    className={`view-btn ${viewMode === "table" ? "active" : ""}`}
+                    onClick={() => setViewMode("table")}
+                  >
+                    ☰ Jadval
+                  </button>
+                  <button
+                    type="button"
+                    className={`view-btn ${viewMode === "grid" ? "active" : ""}`}
+                    onClick={() => setViewMode("grid")}
+                  >
+                    ⊞ Karta
+                  </button>
                 </div>
               </div>
 
-              <div className="image-tools-row">
-                <div className="quick-img-chips">
-                  {QUICK_IMAGES.map((sample) => (
-                    <button
-                      key={sample.label}
-                      type="button"
-                      className="quick-img-btn"
-                      onClick={() =>
-                        setForm((prev) => ({ ...prev, image: sample.url }))
-                      }
-                    >
-                      + {sample.label}
-                    </button>
+              {filteredProducts.length === 0 ? (
+                <div className="empty-state-box">
+                  <p style={{ marginBottom: "16px" }}>
+                    Hech qanday mahsulot topilmadi.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-pro-primary"
+                    onClick={openCreateDrawer}
+                  >
+                    + Birinchi mahsulotni qo‘shish
+                  </button>
+                </div>
+              ) : viewMode === "table" ? (
+                <div className="pro-table-wrap">
+                  <table className="pro-table">
+                    <thead>
+                      <tr>
+                        <th>Mahsulot</th>
+                        <th>Kategoriya</th>
+                        <th>Narxi</th>
+                        <th style={{ textAlign: "right" }}>Amallar</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredProducts.map((item) => (
+                        <tr key={item.id}>
+                          <td>
+                            <div className="tbl-product">
+                              <img
+                                src={item.image}
+                                alt={item.name}
+                                className="tbl-thumb"
+                                onError={(e) => {
+                                  e.target.src =
+                                    "https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=600&q=80";
+                                }}
+                              />
+                              <div>
+                                <div className="tbl-name">{item.name}</div>
+                                <div className="tbl-desc">{item.description}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <span className="cat-pill-sm">
+                              {item.category || "Zargarlik"}
+                            </span>
+                          </td>
+                          <td>
+                            <span className="tbl-price">
+                              ${Number(item.price).toLocaleString()}
+                            </span>
+                          </td>
+                          <td>
+                            <div className="row-btn-group">
+                              <button
+                                type="button"
+                                className="icon-act-btn dup"
+                                onClick={() => handleDuplicate(item)}
+                                title="Nusxalash"
+                              >
+                                ⧉
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-act-btn edit"
+                                onClick={() => openEditDrawer(item)}
+                              >
+                                ✎ Tahrir
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-act-btn del"
+                                onClick={() => setDeleteTarget(item)}
+                              >
+                                🗑
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="pro-grid-cards">
+                  {filteredProducts.map((item) => (
+                    <article className="admin-p-card" key={item.id}>
+                      <div className="admin-p-img">
+                        <img
+                          src={item.image}
+                          alt={item.name}
+                          onError={(e) => {
+                            e.target.src =
+                              "https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=600&q=80";
+                          }}
+                        />
+                        <span className="admin-p-cat">
+                          {item.category || "Zargarlik"}
+                        </span>
+                      </div>
+                      <div className="admin-p-body">
+                        <h4>{item.name}</h4>
+                        <p>{item.description}</p>
+                        <div className="admin-p-foot">
+                          <span className="tbl-price">
+                            ${Number(item.price).toLocaleString()}
+                          </span>
+                          <div className="row-btn-group">
+                            <button
+                              type="button"
+                              className="icon-act-btn edit"
+                              onClick={() => openEditDrawer(item)}
+                            >
+                              ✎
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-act-btn del"
+                              onClick={() => setDeleteTarget(item)}
+                            >
+                              🗑
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
                   ))}
                 </div>
-
-                <label className="upload-file-btn">
-                  ↑ Kompyuterdan rasm yuklash
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    style={{ display: "none" }}
-                    onChange={handleFileUpload}
-                  />
-                </label>
-              </div>
-
-              <div className="a-field">
-                <label className="a-label" htmlFor="p-desc">
-                  Mahsulot Izohi *
-                </label>
-                <textarea
-                  id="p-desc"
-                  name="description"
-                  className="a-textarea"
-                  placeholder="Proba, karat, tosh turi va dizayn xususiyatlari haqida yozing..."
-                  value={form.description}
-                  onChange={handleInputChange}
-                />
-              </div>
-
-              {formError && <div className="form-error-box">⚠ {formError}</div>}
-
-              <div className="admin-submit-row">
-                <button
-                  type="submit"
-                  className={`btn-save-product ${
-                    editingId !== null ? "update" : ""
-                  }`}
-                >
-                  {editingId !== null
-                    ? "✓ O'zgarishlarni Saqlash"
-                    : "✦ Katalogga Qo'shish"}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* LIVE CARD PREVIEW */}
-          <aside className="preview-panel">
-            <div className="preview-header">
-              <span>Jonli Ko‘rinish</span>
-              <span className="preview-live-chip">● LIVE</span>
+              )}
             </div>
+          )}
 
-            <div className="live-card">
-              <div className="live-card-media">
-                <img
-                  src={previewImage}
-                  alt="Preview"
-                  onError={(e) => {
-                    e.target.src =
-                      "https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=800&q=80";
-                  }}
-                />
-                <span className="live-card-cat">{form.category}</span>
-              </div>
-
-              <div className="live-card-body">
-                <h3 className="live-card-title">
-                  {form.name.trim() || "Taqinchoq nomi shu yerda ko‘rinadi"}
-                </h3>
-                <p className="live-card-desc">
-                  {form.description.trim() ||
-                    "Mahsulot haqida qisqa va ta’sirchan izoh yozganingizda u mijozlarga aynan shunday ko‘rinadi."}
-                </p>
-                <div className="live-card-foot">
-                  <span className="live-card-price">
-                    ${form.price ? Number(form.price).toLocaleString() : "0"}
-                  </span>
-                  <span className="live-card-tag">AURELIA VIP</span>
+          {/* ================= TAB 3: ORDERS CRM ================= */}
+          {activeTab === "orders" && (
+            <div className="tab-view">
+              {orders.length === 0 ? (
+                <div className="empty-state-box">
+                  <h3 style={{ color: "var(--text-main)", fontSize: "28px", marginBottom: "8px" }}>
+                    Hozircha Buyurtmalar Yo‘q
+                  </h3>
+                  <p>
+                    Mijozlar savatcha orqali buyurtma rasmiylashtirganida barcha
+                    buyurtmalar avtomatik shu bo‘limga tushadi.
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <div className="orders-stack">
+                  {orders.map((order) => {
+                    const currentStatus = order.status || "new";
+                    return (
+                      <div className="order-card" key={order.orderNumber}>
+                        <div className="order-top">
+                          <div>
+                            <span className="order-id">#{order.orderNumber}</span>
+                            <span className="order-date">{order.date}</span>
+                          </div>
+                          <div className="tbl-price">
+                            ${Number(order.total).toLocaleString()}
+                          </div>
+                        </div>
+
+                        <div className="order-meta-grid">
+                          <div className="order-meta-box">
+                            <span>Mijoz</span>
+                            <strong>{order.customer?.fullName}</strong>
+                          </div>
+                          <div className="order-meta-box">
+                            <span>Telefon</span>
+                            <strong>{order.customer?.phone}</strong>
+                          </div>
+                          <div className="order-meta-box">
+                            <span>Manzil</span>
+                            <strong>{order.customer?.address}</strong>
+                          </div>
+                        </div>
+
+                        <div className="order-items-chips">
+                          {(order.items || []).map((it, i) => (
+                            <span className="order-item-chip" key={i}>
+                              {it.name} × <b>{it.qty}</b>
+                            </span>
+                          ))}
+                        </div>
+
+                        <div className="order-bottom">
+                          <div className="status-pills">
+                            {ORDER_STATUSES.map((st) => {
+                              const active = currentStatus === st.id;
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  className="status-pill-btn"
+                                  style={
+                                    active
+                                      ? {
+                                          background: st.bg,
+                                          borderColor: st.color,
+                                          color: st.color
+                                        }
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    handleOrderStatus(order.orderNumber, st.id)
+                                  }
+                                >
+                                  {st.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <button
+                            type="button"
+                            className="icon-act-btn del"
+                            onClick={() => handleRemoveOrder(order.orderNumber)}
+                          >
+                            🗑 O‘chirish
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </aside>
-        </section>
+          )}
 
-        {/* 4. INVENTORY MANAGEMENT LIST */}
-        <section className="inventory-card">
-          <div className="inv-header">
-            <div>
-              <h2>Barcha Mahsulotlar ({filteredList.length})</h2>
-            </div>
-
-            <div className="inv-filters">
-              <input
-                type="text"
-                className="inv-search"
-                placeholder="Mahsulot qidirish..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-
-              <select
-                className="inv-select"
-                value={filterCat}
-                onChange={(e) => setFilterCat(e.target.value)}
-              >
-                <option value="Barchasi">Barcha kategoriyalar</option>
-                {CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {filteredList.length > 0 ? (
-            <div className="inv-list">
-              {filteredList.map((item) => (
-                <div
-                  key={item.id}
-                  className={`inv-row ${
-                    editingId === item.id ? "active-edit" : ""
-                  }`}
-                >
-                  <img
-                    src={item.image}
-                    alt={item.name}
-                    className="inv-thumb"
-                    onError={(e) => {
-                      e.target.src =
-                        "https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=600&q=80";
+          {/* ================= TAB 4: ANALYTICS & SYSTEM ================= */}
+          {activeTab === "analytics" && (
+            <div className="tab-view">
+              <div className="dash-split">
+                <div className="glass-panel">
+                  <div className="panel-head">
+                    <h3>LocalStorage Xotira Holati</h3>
+                    <span>{storageKB} KB / 5,120 KB</span>
+                  </div>
+                  <p
+                    style={{
+                      fontSize: "13.5px",
+                      color: "var(--text-muted)",
+                      marginBottom: "18px",
+                      lineHeight: "1.7"
                     }}
-                  />
-
-                  <div className="inv-info">
-                    <h3>{item.name}</h3>
-                    <p>{item.description}</p>
+                  >
+                    Barcha mahsulotlar va buyurtmalar brauzeringiz xotirasida
+                    xavfsiz saqlanadi. Ma’lumotlarni yo‘qotmaslik uchun muntazam
+                    ravishda JSON zaxira nusxasini yuklab olishingiz mumkin.
+                  </p>
+                  <div className="cat-bar-track" style={{ height: "12px", marginBottom: "22px" }}>
+                    <div
+                      className="cat-bar-fill"
+                      style={{
+                        width: `${Math.min(100, Math.max(4, (storageKB / 5120) * 100))}%`
+                      }}
+                    />
                   </div>
+                  <button
+                    type="button"
+                    className="btn-pro-primary"
+                    onClick={handleExportJSON}
+                  >
+                    ↓ To‘liq Bazani Eksport Qilish (.JSON)
+                  </button>
+                </div>
 
-                  <div>
-                    <span className="inv-cat-tag">
-                      {item.category || "Zargarlik"}
-                    </span>
+                <div className="glass-panel">
+                  <div className="panel-head">
+                    <h3>Tizim Ma’lumotlari</h3>
+                    <span>v2.0 Pro</span>
                   </div>
-
-                  <div className="inv-price">
-                    ${Number(item.price).toLocaleString()}
-                  </div>
-
-                  <div className="inv-actions">
-                    <button
-                      type="button"
-                      className="btn-row-edit"
-                      onClick={() => handleEditStart(item)}
-                    >
-                      ✎ Tahrirlash
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-row-del"
-                      onClick={() => setDeleteTarget(item)}
-                    >
-                      🗑 O‘chirish
-                    </button>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "12px", fontSize: "13.5px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                      <span>Brend nomi:</span>
+                      <strong style={{ color: "var(--gold-light)" }}>AURELIA JEWELRY</strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                      <span>Faol administrator:</span>
+                      <strong style={{ color: "var(--text-main)" }}>said</strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                      <span>Kategoriyalar soni:</span>
+                      <strong style={{ color: "var(--text-main)" }}>{CATEGORIES.length} ta</strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", color: "var(--text-muted)" }}>
+                      <span>Saqlash dvigateli:</span>
+                      <strong style={{ color: "#4ade80" }}>LocalStorage Live Sync</strong>
+                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div className="inv-empty">
-              Hozircha mos mahsulot topilmadi. Yuqoridagi forma orqali yangi
-              taqinchoq qo‘shishingiz mumkin.
+              </div>
             </div>
           )}
         </section>
       </div>
 
+      {/* SLIDE-OVER PRODUCT EDITOR DRAWER */}
+      {drawerOpen && (
+        <div className="editor-backdrop" onClick={() => setDrawerOpen(false)}>
+          <aside className="editor-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="editor-head">
+              <h2>
+                {editingId !== null
+                  ? "Taqinchoqni Tahrirlash"
+                  : "Yangi Taqinchoq Qo‘shish"}
+              </h2>
+              <button
+                type="button"
+                className="editor-close"
+                onClick={() => setDrawerOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form
+              id="pro-product-form"
+              className="editor-body"
+              onSubmit={handleFormSubmit}
+            >
+              {/* LIVE MINI PREVIEW */}
+              <div className="mini-live-preview">
+                <img
+                  src={previewImg}
+                  alt="Jonli ko'rinish"
+                  onError={(e) => {
+                    e.target.src =
+                      "https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=600&q=80";
+                  }}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <span
+                    style={{
+                      fontSize: "10.5px",
+                      textTransform: "uppercase",
+                      letterSpacing: "1.6px",
+                      color: "var(--gold-primary)",
+                      fontWeight: 700
+                    }}
+                  >
+                    ● Jonli Ko‘rinish • {form.category}
+                  </span>
+                  <div
+                    style={{
+                      fontFamily: "'Cormorant Garamond', serif",
+                      fontSize: "22px",
+                      color: "var(--text-main)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis"
+                    }}
+                  >
+                    {form.name.trim() || "Taqinchoq nomi"}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "17px",
+                      fontWeight: 700,
+                      color: "var(--gold-light)"
+                    }}
+                  >
+                    ${form.price ? Number(form.price).toLocaleString() : "0"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="ed-field">
+                <label className="ed-label" htmlFor="ed-name">
+                  Mahsulot Nomi *
+                </label>
+                <input
+                  id="ed-name"
+                  name="name"
+                  type="text"
+                  className="pro-input"
+                  placeholder="Masalan: Aurelia Royal Solitaire Uzuk"
+                  value={form.name}
+                  onChange={handleInputChange}
+                  autoFocus
+                />
+              </div>
+
+              <div className="ed-grid-2">
+                <div className="ed-field">
+                  <label className="ed-label" htmlFor="ed-price">
+                    Narxi (USD $) *
+                  </label>
+                  <input
+                    id="ed-price"
+                    name="price"
+                    type="number"
+                    min="1"
+                    step="any"
+                    className="pro-input"
+                    placeholder="1450"
+                    value={form.price}
+                    onChange={handleInputChange}
+                  />
+                </div>
+
+                <div className="ed-field">
+                  <label className="ed-label" htmlFor="ed-cat">
+                    Kategoriya
+                  </label>
+                  <select
+                    id="ed-cat"
+                    name="category"
+                    className="pro-select"
+                    value={form.category}
+                    onChange={handleInputChange}
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="ed-field">
+                <label className="ed-label" htmlFor="ed-img">
+                  Mahsulot Rasmi (URL yoki Fayl) *
+                </label>
+                <input
+                  id="ed-img"
+                  name="image"
+                  type="text"
+                  className="pro-input"
+                  placeholder="https://images.unsplash.com/..."
+                  value={form.image}
+                  onChange={handleInputChange}
+                />
+
+                <div className="quick-preset-row" style={{ marginTop: "6px" }}>
+                  {QUICK_IMAGES.map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      className="preset-chip"
+                      onClick={() =>
+                        setForm((prev) => ({ ...prev, image: q.url }))
+                      }
+                    >
+                      + {q.label}
+                    </button>
+                  ))}
+                  <label className="upload-lbl">
+                    ↑ Fayl yuklash
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      style={{ display: "none" }}
+                      onChange={handleFileUpload}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="ed-field">
+                <label className="ed-label" htmlFor="ed-desc">
+                  Mahsulot Izohi *
+                </label>
+                <textarea
+                  id="ed-desc"
+                  name="description"
+                  className="pro-input ed-textarea"
+                  placeholder="Oltin probasi, tosh karati va dizayn haqida batafsil izoh..."
+                  value={form.description}
+                  onChange={handleInputChange}
+                />
+              </div>
+
+              {formError && <div className="ed-error">⚠ {formError}</div>}
+            </form>
+
+            <div className="editor-foot">
+              <button
+                type="button"
+                className="btn-pro-ghost"
+                style={{ flex: 0.5 }}
+                onClick={() => setDrawerOpen(false)}
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="submit"
+                form="pro-product-form"
+                className="btn-pro-primary"
+                style={{ flex: 1, justifyContent: "center" }}
+              >
+                {editingId !== null
+                  ? "✓ O‘zgarishlarni Saqlash"
+                  : "✦ Katalogga Qo‘shish"}
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
       {/* DELETE CONFIRMATION MODAL */}
       {deleteTarget && (
         <div className="del-backdrop" onClick={() => setDeleteTarget(null)}>
-          <div className="del-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="del-icon">🗑</div>
+          <div className="del-dialog" onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: "30px" }}>🗑</div>
             <h3>Mahsulotni O‘chirish</h3>
             <p>
-              Haqiqatan ham <strong>{deleteTarget.name}</strong> mahsulotini
-              katalogdan butunlay o‘chirib tashlamoqchimisiz?
+              Haqiqatan ham{" "}
+              <strong style={{ color: "var(--gold-light)" }}>
+                {deleteTarget.name}
+              </strong>{" "}
+              mahsulotini butunlay o‘chirmoqchimisiz?
             </p>
-            <div className="del-btn-group">
+            <div style={{ display: "flex", gap: "10px" }}>
               <button
                 type="button"
-                className="del-cancel"
+                className="btn-pro-ghost"
+                style={{ flex: 1 }}
                 onClick={() => setDeleteTarget(null)}
               >
                 Bekor qilish
               </button>
               <button
                 type="button"
-                className="del-confirm"
+                style={{
+                  flex: 1,
+                  padding: "11px",
+                  borderRadius: "12px",
+                  border: "none",
+                  background: "#ef4444",
+                  color: "#fff",
+                  fontWeight: 700,
+                  cursor: "pointer"
+                }}
                 onClick={confirmDelete}
               >
                 Ha, o‘chirilsin
@@ -1507,7 +2405,7 @@ export default function Admin({
 
       {/* TOAST NOTIFICATION */}
       {toast && (
-        <div key={toast.key} className={`admin-toast ${toast.type}`}>
+        <div key={toast.key} className={`pro-toast ${toast.type}`}>
           <span>
             {toast.type === "success"
               ? "✦"
